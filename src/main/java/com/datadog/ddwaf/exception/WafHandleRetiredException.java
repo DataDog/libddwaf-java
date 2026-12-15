@@ -8,7 +8,7 @@
 
 package com.datadog.ddwaf.exception;
 
-/** Indicates that an operation was rejected because its WAF handle is closing or closed. */
+/** Indicates that context creation was rejected because its WAF handle is closing or closed. */
 public final class WafHandleRetiredException extends IllegalStateException {
   public WafHandleRetiredException() {
     super("This WafHandle is no longer online");

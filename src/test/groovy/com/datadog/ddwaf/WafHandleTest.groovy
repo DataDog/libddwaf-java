@@ -200,6 +200,7 @@ class WafHandleTest implements WafTrait {
     def exception = shouldFail(IllegalStateException) {
       handle.knownAddresses
     }
+    assert exception.getClass() == IllegalStateException
     assert exception.message == 'This WafHandle is no longer online'
   }
 
@@ -212,6 +213,7 @@ class WafHandleTest implements WafTrait {
     def exception = shouldFail(IllegalStateException) {
       handle.knownActions
     }
+    assert exception.getClass() == IllegalStateException
     assert exception.message == 'This WafHandle is no longer online'
   }
 

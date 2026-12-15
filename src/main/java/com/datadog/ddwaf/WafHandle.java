@@ -46,7 +46,7 @@ public class WafHandle {
 
   private void checkIfOnline() {
     if (!this.online) {
-      throw new WafHandleRetiredException();
+      throw new IllegalStateException("This WafHandle is no longer online");
     }
   }
 
@@ -58,7 +58,9 @@ public class WafHandle {
     }
     this.readLock.lock();
     try {
-      checkIfOnline();
+      if (!online) {
+        throw new WafHandleRetiredException();
+      }
       return WafContext.initWafContext(this);
     } finally {
       this.readLock.unlock();

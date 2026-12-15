@@ -12,6 +12,7 @@ import com.datadog.ddwaf.exception.AbstractWafException;
 import com.datadog.ddwaf.exception.InvalidArgumentWafException;
 import com.datadog.ddwaf.exception.TimeoutWafException;
 import com.datadog.ddwaf.exception.UnclassifiedWafException;
+import com.datadog.ddwaf.exception.WafHandleRetiredException;
 import java.io.Closeable;
 import java.lang.reflect.UndeclaredThrowableException;
 import java.nio.ByteBuffer;
@@ -49,7 +50,7 @@ public class WafContext implements Closeable {
    * Creates a request context from an open handle.
    *
    * @throws IllegalArgumentException if the handle is null
-   * @throws IllegalStateException if the handle has already been closed
+   * @throws WafHandleRetiredException if the handle is closing or closed
    */
   public WafContext(WafHandle wafHandle) {
     if (wafHandle == null) {
