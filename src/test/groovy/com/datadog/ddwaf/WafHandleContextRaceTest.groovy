@@ -8,6 +8,7 @@
 
 package com.datadog.ddwaf
 
+import com.datadog.ddwaf.exception.WafHandleRetiredException
 import groovy.transform.CompileStatic
 import org.junit.After
 import org.junit.Before
@@ -52,7 +53,7 @@ class WafHandleContextRaceTest implements JNITrait {
     try {
       new WafContext(handle)
       fail('closed handle must be rejected')
-    } catch (IllegalStateException expected) {
+    } catch (WafHandleRetiredException expected) {
       assert expected.message == 'This WafHandle is no longer online'
     }
     handle.close()
@@ -81,7 +82,7 @@ class WafHandleContextRaceTest implements JNITrait {
       unexpected.close()
       fail('waiting creation must reject the retired handle')
     } catch (ExecutionException expected) {
-      assert expected.cause instanceof IllegalStateException
+      assert expected.cause instanceof WafHandleRetiredException
     }
   }
 
@@ -96,7 +97,7 @@ class WafHandleContextRaceTest implements JNITrait {
     FutureTask<Void> creation = new FutureTask<Void>({
       try (WafContext unexpected = new WafContext(handle)) {
         fail('new creation must reject a closing handle')
-      } catch (IllegalStateException expected) {
+      } catch (WafHandleRetiredException expected) {
         assert expected.message == 'This WafHandle is no longer online'
       }
       null

@@ -8,6 +8,7 @@
 
 package com.datadog.ddwaf;
 
+import com.datadog.ddwaf.exception.WafHandleRetiredException;
 import java.util.UUID;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -45,7 +46,7 @@ public class WafHandle {
 
   private void checkIfOnline() {
     if (!this.online) {
-      throw new IllegalStateException("This WafHandle is no longer online");
+      throw new WafHandleRetiredException();
     }
   }
 
@@ -53,7 +54,7 @@ public class WafHandle {
   long createWafContext() {
     // Avoid queueing behind a close that is waiting for readers or destroying the handle.
     if (closing) {
-      throw new IllegalStateException("This WafHandle is no longer online");
+      throw new WafHandleRetiredException();
     }
     this.readLock.lock();
     try {
