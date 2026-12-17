@@ -50,7 +50,8 @@ public class WafContext implements Closeable {
    * Creates a request context from an open handle.
    *
    * @throws IllegalArgumentException if the handle is null
-   * @throws WafHandleRetiredException if the handle is closing or closed
+   * @throws WafHandleRetiredException if closing has started at the initial check or the handle is
+   *     closed when context creation acquires the read lock
    */
   public WafContext(WafHandle wafHandle) {
     if (wafHandle == null) {
