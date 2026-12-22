@@ -41,7 +41,8 @@ struct _limits {
     int max_depth;
     int max_elements;
     int max_string_size;
-    char _padding[4];
+    bool elements_truncated; /* set if max_elements cut a container short */
+    char _padding[3];
 };
 
 // suffix _checked means if a function fails it leaves a pending exception
@@ -95,10 +96,6 @@ static bool _apply_obfuscator_config_checked(JNIEnv *env, ddwaf_builder builder,
 static jobject _create_result_checked(JNIEnv *env, DDWAF_RET_CODE code,
                                       const ddwaf_object *ddwaf_result);
 static uint64_t _get_duration(const ddwaf_object *res);
-
-/* Binding limit: we only build compact containers (uint16_t size/capacity).
- * libddwaf >= 2.1 also has large containers, which we never produce. */
-#define MAX_CONTAINER_SIZE ((int) UINT16_MAX)
 
 /* The path under which the obfuscator regexes given through WafConfig are
  * registered in the builder. In libddwaf 2.x ddwaf_config is gone and the
@@ -1035,9 +1032,10 @@ Java_com_datadog_ddwaf_WafBuilder_addOrUpdateConfigNative(
     ddwaf_allocator alloc = ddwaf_get_default_allocator();
     ddwaf_object ddwaf_diagnostics;
     ddwaf_object_set_invalid(&ddwaf_diagnostics);
+    const int max_elements = 1000000;
     struct _limits limits = {
             .max_depth = 20,
-            .max_elements = 1000000,
+            .max_elements = max_elements,
             .max_string_size = 1000000,
     };
     ddwaf_object ddwaf_configuration;
@@ -1057,6 +1055,14 @@ Java_com_datadog_ddwaf_WafBuilder_addOrUpdateConfigNative(
     ddwaf_builder ddwaf_builder = _get_builder_checked(env, clazz, builder);
     if (JNI(ExceptionCheck)) {
         goto error;
+    }
+
+    /* logged before the update so that it also shows if it is rejected */
+    if (limits.elements_truncated) {
+        JAVA_LOG(DDWAF_LOG_WARN,
+                 "WAF config '%s' has more than %d elements and was truncated; "
+                 "some of its rules or data will not be applied",
+                 path_string, max_elements);
     }
 
     result = ddwaf_builder_add_or_update_config(
@@ -1443,24 +1449,15 @@ static void _dispose_of_cache_references(JNIEnv *env)
     _dispose_of_cached_methods(env);
 }
 
-/* clamps a container size to the uint16_t capacity of the compact
- * ddwaf_object layout.
- *
- * The 65535-entry cap is this binding's choice, not a libddwaf limit. The
- * zero-copy ByteBufferSerializer (request data) can only write compact
- * containers. This builder-config path uses the official API, so it could
- * accept larger containers since libddwaf 2.1, but it still applies the same
- * cap. Truncation drops user data (e.g. entries of a large rules_data list),
- * so it is surfaced at WARN rather than DEBUG/INFO. */
-static uint16_t _clamp_capacity(jsize len)
+/* Capacity to preallocate for a container of the given length. It is only a
+ * hint, containers grow on insert. It is bounded by the remaining element
+ * budget because the length can come from arbitrary Java code (Map.size()). */
+static size_t _initial_capacity(jsize len, const struct _limits *lims)
 {
-    if (len < 0) {
+    if (len <= 0 || lims->max_elements <= 0) {
         return 0;
     }
-    if (len > MAX_CONTAINER_SIZE) {
-        return (uint16_t) MAX_CONTAINER_SIZE;
-    }
-    return (uint16_t) len;
+    return (size_t) (len < lims->max_elements ? len : lims->max_elements);
 }
 
 /*
@@ -1468,6 +1465,11 @@ static uint16_t _clamp_capacity(jsize len)
  * the official libddwaf construction API. This path is only used for the
  * (infrequent) builder configuration; request data goes through the zero-copy
  * ByteBufferSerializer instead.
+ *
+ * Once max_elements is exhausted, arrays and iterables take no more elements
+ * and elements_truncated is set. Maps are always converted in full, even past
+ * the budget: libddwaf rejects a whole rules_data list if one of its entries
+ * has no "value", and an entry without "expiration" never expires.
  */
 static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
                              struct _limits *lims, int rec_level,
@@ -1526,7 +1528,8 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
     } else if (is_array == JNI_TRUE) {
         jsize len = JNI(GetArrayLength, obj);
         bool too_deep = rec_level >= lims->max_depth;
-        ddwaf_object_set_array(out, too_deep ? 0 : _clamp_capacity(len), alloc);
+        ddwaf_object_set_array(out, too_deep ? 0 : _initial_capacity(len, lims),
+                               alloc);
 
         if (too_deep) {
             JAVA_LOG(DDWAF_LOG_INFO,
@@ -1536,18 +1539,11 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
             goto early_return;
         }
 
-        int inserted = 0;
         for (int i = 0; i < len; i++) {
             if (lims->max_elements <= 0) {
-                JAVA_LOG(DDWAF_LOG_INFO, "Interrupting iterating array due to "
-                                         "the max of elements being reached");
-                break;
-            }
-            if (inserted >= MAX_CONTAINER_SIZE) {
-                JAVA_LOG(DDWAF_LOG_WARN,
-                         "Interrupting iterating array due to the maximum "
-                         "container size of %d being reached",
-                         MAX_CONTAINER_SIZE);
+                JAVA_LOG(DDWAF_LOG_DEBUG, "Interrupting iterating array due to "
+                                          "the max of elements being reached");
+                lims->elements_truncated = true;
                 break;
             }
 
@@ -1558,7 +1554,6 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
                 JNI(ThrowNew, jcls_rte, "ddwaf_object_insert failed (OOM?)");
                 goto error;
             }
-            inserted++;
 
             _convert_checked(env, slot, element, lims, rec_level + 1, alloc);
             JNI(DeleteLocalRef, element);
@@ -1572,8 +1567,8 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
         if (JNI(ExceptionCheck)) {
             goto error;
         }
-        ddwaf_object_set_map(out, too_deep ? 0 : _clamp_capacity(map_len),
-                             alloc);
+        ddwaf_object_set_map(
+                out, too_deep ? 0 : _initial_capacity(map_len, lims), alloc);
         if (too_deep) {
             JAVA_LOG(DDWAF_LOG_DEBUG,
                      "Leaving map empty because max depth of %d "
@@ -1586,23 +1581,9 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
         JAVA_CALL(entry_set, map_entryset, obj);
         JAVA_CALL(entry_set_it, iterable_iterator, entry_set);
 
-        int inserted = 0;
         while (JNI(CallBooleanMethod, entry_set_it, iterator_hasNext.meth_id)) {
             if (JNI(ExceptionCheck)) {
                 goto error;
-            }
-            if (lims->max_elements <= 0) {
-                JAVA_LOG(DDWAF_LOG_DEBUG,
-                         "Interrupting map iteration due to the max "
-                         "number of elements being reached");
-                break;
-            }
-            if (inserted >= MAX_CONTAINER_SIZE) {
-                JAVA_LOG(DDWAF_LOG_WARN,
-                         "Interrupting map iteration due to the maximum "
-                         "container size of %d being reached",
-                         MAX_CONTAINER_SIZE);
-                break;
             }
 
             jobject entry, key_obj, value_obj;
@@ -1632,7 +1613,6 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
                     "ddwaf_object_insert_key failed (OOM?)");
                 goto error;
             }
-            inserted++;
 
             _convert_checked(env, slot, value_obj, lims, rec_level + 1, alloc);
 
@@ -1666,7 +1646,6 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
 
         jobject it;
         JAVA_CALL(it, iterable_iterator, obj);
-        int inserted = 0;
         while (JNI(CallBooleanMethod, it, iterator_hasNext.meth_id)) {
             if (JNI(ExceptionCheck)) {
                 goto error;
@@ -1675,13 +1654,7 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
                 JAVA_LOG(DDWAF_LOG_DEBUG,
                          "Interrupting iterable iteration due to "
                          "the max of elements being reached");
-                break;
-            }
-            if (inserted >= MAX_CONTAINER_SIZE) {
-                JAVA_LOG(DDWAF_LOG_WARN,
-                         "Interrupting iterable iteration due to the maximum "
-                         "container size of %d being reached",
-                         MAX_CONTAINER_SIZE);
+                lims->elements_truncated = true;
                 break;
             }
 
@@ -1694,7 +1667,6 @@ static void _convert_checked(JNIEnv *env, ddwaf_object *out, jobject obj,
                 JNI(ThrowNew, jcls_rte, "ddwaf_object_insert failed (OOM?)");
                 goto error;
             }
-            inserted++;
 
             _convert_checked(env, slot, element, lims, rec_level + 1, alloc);
             JNI(DeleteLocalRef, element);
